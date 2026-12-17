@@ -153,15 +153,32 @@ grant execute on function public.is_admin() to authenticated;
 
 -- Keep-Alive: Supabase Free pausiert Projekte nach 1 Woche ohne Zugriff.
 -- Der GitHub-Workflow .github/workflows/keep-alive.yml ruft diese Funktion
--- regelmässig auf. Sie liest keine Daten und ändert nichts.
-create or replace function public.keep_alive()
+-- regelmässig auf. Ein reines "select now()" zählt für Supabase nicht als
+-- Aktivität, deshalb schreibt die Funktion in eine echte Tabelle: eine einzige
+-- Zeile mit Zeitpunkt und Zähler des letzten Aufrufs. Sonst ändert sie nichts.
+create table if not exists public.keep_alive (
+  id int primary key default 1 check (id = 1),
+  pinged_at timestamptz not null default now(),
+  pings bigint not null default 0
+);
+-- RLS ohne Policies: direkt kommt niemand an die Tabelle, nur über keep_alive()
+alter table public.keep_alive enable row level security;
+
+-- Früher "stable" und ohne Schreibzugriff: alte Version ersetzen
+drop function if exists public.keep_alive();
+create function public.keep_alive()
 returns timestamptz
 language sql
-stable
+volatile
+security definer
+set search_path = public
 as $$
-  select now()
+  insert into public.keep_alive (id, pinged_at, pings) values (1, now(), 1)
+  on conflict (id) do update set pinged_at = now(), pings = public.keep_alive.pings + 1
+  returning pinged_at;
 $$;
 
+revoke execute on function public.keep_alive() from public;
 grant execute on function public.keep_alive() to anon, authenticated;
 
 -- Neue Einträge/Termine gehören automatisch der eingeloggten Person.
